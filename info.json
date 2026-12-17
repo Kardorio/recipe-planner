@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "title": "Recipe Planner",
   "author": "kardagan",
+  "homepage": "https://github.com/Kardorio/recipe-planner",
   "factorio_version": "2.1",
   "description": "Pick an item, choose the recipe of each ingredient, and compare production routes: raw resources, by-products, machine time, energy and the research still needed, drawn as a flow diagram.",
   "dependencies": [
