@@ -9,8 +9,12 @@ local COLUMN = 210
 local BAR_W = 14
 local LABEL_H = 18
 local ICON = 32
-local HEAD = LABEL_H + ICON + 6
-local GAP = 24
+-- The bar starts level with the icon, which sits just right of it: a thin bar
+-- then reads as belonging to its own label, not to the next one down.
+local HEAD = LABEL_H
+local BLOCK = ICON + 20
+local BLOCK_W = COLUMN - 75
+local GAP = 28
 local MARGIN = 24
 local HEADER = 26
 local MAX_BAR = 120
@@ -97,7 +101,7 @@ local function sizes(list, links)
     for _, l in ipairs(node.ins) do ins = ins + l.thickness end
     for _, l in ipairs(node.outs) do outs = outs + l.thickness end
     node.bar = math.max(MIN_BAR, node.own * scale, ins, outs)
-    node.height = HEAD + node.bar
+    node.height = HEAD + math.max(node.bar, BLOCK)
   end
 end
 
@@ -246,12 +250,13 @@ function S.draw(player, parent, result, rate)
   end
   for _, node in ipairs(list) do
     if node.parent then
-      local x, top, bottom = node.x + BAR_W + 6, node.parent.y + HEAD + node.parent.bar, node.y + HEAD
+      local x, top, bottom = node.x - 6, node.parent.y + HEAD + node.parent.bar, node.y + HEAD
       local colour = U.tint(U.color(node.key), 0.9)
-      P.line(x, top, x, bottom + 3, colour, 2)
-      P.line(x, top - 2, node.x + BAR_W, top - 2, colour, 2)
-      P.line(x, bottom + 2, node.x + BAR_W, bottom + 2, colour, 2)
+      P.line(x, top - 2, x, bottom + 3, colour, 2)
+      P.line(x, top - 2, node.x, top - 2, colour, 2)
+      P.line(x, bottom + 2, node.x, bottom + 2, colour, 2)
     end
+    P.rect(node.x + BAR_W, node.y + HEAD, BLOCK_W, BLOCK, { 0.1, 0.1, 0.11, 0.6 })
     P.rect(node.x, node.y + HEAD, BAR_W, node.bar, U.tint(U.color(node.key), 1))
     if node.data.cycle_inputs and next(node.data.cycle_inputs) then
       P.line(node.x - 6, node.y + HEAD, node.x - 6, node.y + HEAD + node.bar, { 0.9, 0.3, 0.3, 1 }, 2, true)
@@ -282,15 +287,15 @@ function S.draw(player, parent, result, rate)
       tags = { rp = node.kind == "byproduct" and "focus" or "node", key = node.key },
       toggled = node.kind == "have",
     }
-    place(button, node.x, node.y + LABEL_H, ICON, ICON)
+    place(button, node.x + BAR_W + 4, node.y + LABEL_H + 2, ICON, ICON)
 
     local amount = canvas.add { type = "label", caption = U.number(node.data.amount), ignored_by_interaction = true }
     amount.style.font = "default-bold"
-    place(amount, node.x + ICON + 6, node.y + LABEL_H - 1, COLUMN - ICON - 40, 17)
+    place(amount, node.x + BAR_W + ICON + 10, node.y + LABEL_H + 1, BLOCK_W - ICON - 12, 17)
     local sub = canvas.add { type = "label", caption = subtitle(node, rate), ignored_by_interaction = true }
     sub.style.font = "default-small"
     sub.style.font_color = { 0.7, 0.7, 0.7 }
-    place(sub, node.x + ICON + 6, node.y + LABEL_H + 16, COLUMN - ICON - 40, 17)
+    place(sub, node.x + BAR_W + ICON + 10, node.y + LABEL_H + 18, BLOCK_W - ICON - 12, 17)
   end
 end
 
