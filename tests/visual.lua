@@ -52,6 +52,14 @@ local steps = {
     G.on_click { player_index = 1, button = defines.mouse_button_type.left,
       element = { valid = true, tags = { rp = "save_variant" } } }
     p.choices["fluid/petroleum-gas"] = "basic-oil-processing"
+    local click = function(tags)
+      G.on_click { player_index = 1, button = defines.mouse_button_type.left, element = { valid = true, tags = tags } }
+    end
+    click { rp = "save_variant" }
+    click { rp = "save_variant" }
+    assert(#p.variants == 2, "saving the same chain twice keeps one variant")
+    click { rp = "move_variant", index = 2, delta = -1 }
+    assert(p.variants[1].plan.choices["fluid/petroleum-gas"] == "basic-oil-processing", "variant moved left")
     p.view = "compare"
     G.open(player)
   end,

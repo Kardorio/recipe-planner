@@ -276,18 +276,49 @@ end
 
 -- Comparison ----------------------------------------------------------------
 
+-- Two routes are the same when they solve to the same recipes, machines and fuels,
+-- whatever explicit-but-default settings either one stored.
+local function route_signature(result)
+  local parts = {}
+  for _, key in ipairs(result.order) do
+    local n = result.nodes[key]
+    parts[#parts + 1] = key .. "=" .. n.kind .. ":" .. (n.recipe or "") .. ":" .. (n.machine or "")
+  end
+  for _, fuel in ipairs(U.sorted_keys(result.fuel)) do parts[#parts + 1] = "fuel=" .. fuel end
+  return table.concat(parts, ";")
+end
+
+local function variant_plan(v, ps, current_plan)
+  -- Every variant is solved for the current amount, so the routes compare like for like.
+  local plan = U.copy(v.plan)
+  plan.have = ps.have
+  if plan.target == current_plan.target then plan.amount, plan.seconds = current_plan.amount, current_plan.seconds end
+  return plan
+end
+
+local function matching_variant(player, p, ps, current_plan, current)
+  local signature = route_signature(current)
+  for i, v in ipairs(p.variants) do
+    if v.plan.target == current_plan.target
+      and route_signature(Chain.solve(variant_plan(v, ps, current_plan), player.force)) == signature then
+      return i
+    end
+  end
+end
+
 local function compare(parent, player, p, ps, current_plan, current)
   parent.clear()
-  local columns = { { name = { "recipe-planner.current" }, metrics = Chain.metrics(current) } }
-  for i, v in ipairs(p.variants) do
-    -- Every variant is solved for the current amount, so the routes compare like for like.
-    local plan = U.copy(v.plan)
-    plan.have = ps.have
-    if plan.target == current_plan.target then plan.amount, plan.seconds = current_plan.amount, current_plan.seconds end
-    columns[#columns + 1] = { name = v.name, metrics = Chain.metrics(Chain.solve(plan, player.force)), index = i,
-      recipe = plan.choices[plan.target] }
+  local same = matching_variant(player, p, ps, current_plan, current)
+  local columns = {}
+  if not same then
+    columns[1] = { name = { "recipe-planner.current" }, metrics = Chain.metrics(current), recipe = p.choices[p.target] }
   end
-  if #columns == 1 then
+  for i, v in ipairs(p.variants) do
+    local plan = variant_plan(v, ps, current_plan)
+    columns[#columns + 1] = { name = i == same and { "recipe-planner.variant-current", v.name } or v.name,
+      metrics = Chain.metrics(Chain.solve(plan, player.force)), index = i, recipe = plan.choices[plan.target] }
+  end
+  if #p.variants == 0 then
     parent.add { type = "label", caption = { "recipe-planner.no-variants" } }
     return
   end
@@ -295,13 +326,19 @@ local function compare(parent, player, p, ps, current_plan, current)
   local t = parent.add { type = "table", column_count = #columns + 1, draw_horizontal_lines = true, draw_vertical_lines = true }
   t.style.horizontal_spacing = 12
   t.add { type = "label", caption = "" }
-  columns[1].recipe = p.choices[p.target]
   for _, c in ipairs(columns) do
     local head = t.add { type = "flow", direction = "vertical" }
     head.add { type = "label", caption = c.name }.style.font = "default-bold"
     if c.recipe then head.add { type = "label", caption = "[recipe=" .. c.recipe .. "]" } end
     if c.index then
       local buttons = head.add { type = "flow", direction = "horizontal" }
+      buttons.style.horizontal_spacing = 2
+      local left = buttons.add { type = "sprite-button", style = "tool_button", sprite = "utility/left_arrow",
+        tooltip = { "recipe-planner.move-left" }, tags = { rp = "move_variant", index = c.index, delta = -1 } }
+      left.enabled = c.index > 1
+      local right = buttons.add { type = "sprite-button", style = "tool_button", sprite = "utility/right_arrow",
+        tooltip = { "recipe-planner.move-right" }, tags = { rp = "move_variant", index = c.index, delta = 1 } }
+      right.enabled = c.index < #p.variants
       buttons.add { type = "sprite-button", style = "tool_button", sprite = "utility/import", tooltip = { "recipe-planner.load-variant" },
         tags = { rp = "load_variant", index = c.index } }
       buttons.add { type = "sprite-button", style = "tool_button_red", sprite = "utility/trash", tooltip = { "recipe-planner.delete-variant" },
@@ -715,9 +752,19 @@ function G.on_click(event)
       ps.active = math.min(ps.active, #ps.projects)
       G.open(player)
     end
+  elseif action == "move_variant" then
+    local from, to = tags.index, tags.index + tags.delta
+    if p.variants[from] and p.variants[to] then
+      p.variants[from], p.variants[to] = p.variants[to], p.variants[from]
+      G.refresh(player)
+    end
   elseif action == "save_variant" then
-    if p.target then
-      local plan = U.copy(plan_of(p, ps))
+    local current_plan = plan_of(p, ps)
+    local same = p.target and matching_variant(player, p, ps, current_plan, Chain.solve(current_plan, player.force))
+    if same then
+      player.print({ "recipe-planner.variant-exists", p.variants[same].name })
+    elseif p.target then
+      local plan = U.copy(current_plan)
       plan.have = nil
       p.variants[#p.variants + 1] = { name = { "recipe-planner.variant-name", #p.variants + 1 }, plan = plan }
       player.print({ "recipe-planner.variant-saved", #p.variants })
