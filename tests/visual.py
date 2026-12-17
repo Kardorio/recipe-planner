@@ -74,7 +74,7 @@ def main():
         ]}))
         config = work / "config.ini"
         config.write_text(f"[path]\nread-data={binary.parents[2] / 'data'}\nwrite-data={write}\n"
-                          "[general]\nlocale=fr\n[other]\ncheck-updates=false\n"
+                          f"[general]\nlocale={os.environ.get('RP_LOCALE', 'fr')}\n[other]\ncheck-updates=false\n"
                           "[interface]\nui-scale-mode=manual-pixels\ncustom-ui-scale=1\n"
                           "[graphics]\nfull-screen=false\ngraphics-quality=normal\nmax-threads=4\n")
         base = [str(binary), "--config", str(config), "--mod-directory", str(mods), "--disable-audio"]

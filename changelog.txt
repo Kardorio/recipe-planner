@@ -1,0 +1,18 @@
+---------------------------------------------------------------------------------------------------
+Version: 0.1.0
+Date: 2026-12-17
+  Features:
+    - Pick an item or a fluid and choose the recipe of each ingredient to build a production chain.
+    - Ratio mode shows what one craft of the chosen recipe gives and what it costs; rate mode plans
+      an amount over a given time, with machine counts.
+    - Several projects side by side (iron, copper...), each with its own recipes and variants.
+    - Flow diagram of the chain: inputs on the left, the target on the right, ribbon thickness
+      proportional to the amount carried; the target and its by-products share a results column.
+    - Totals: inputs, results, machines, electricity, fuel, and the research or TURD
+      choices still needed.
+    - Tree view, and side-by-side comparison of saved variants.
+    - The title bar toggle also offers locked recipes, with the research or TURD choice that
+      unlocks them.
+    - Mark an item as already produced to stop the chain there.
+  Compatibility:
+    - Pyanodon: TURD choices are followed (swapped recipes, replaced machines, machine bonuses).
