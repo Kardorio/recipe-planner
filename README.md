@@ -10,7 +10,7 @@ recipe yourself.
 Built with overhaul mods in mind, where the same plate can be made in five different ways.
 Pyanodon TURD choices are followed.
 
-![Flow diagram](docs/diagram.png)
+![Flow diagram](https://raw.githubusercontent.com/Kardorio/recipe-planner/master/docs/diagram.png)
 
 ## Opening it
 
@@ -28,7 +28,7 @@ Pyanodon TURD choices are followed.
 - The **research button** in the title bar also offers the recipes you have not unlocked yet,
   with the research or TURD choice each one needs.
 
-![Recipe picker](docs/picker.png)
+![Recipe picker](https://raw.githubusercontent.com/Kardorio/recipe-planner/master/docs/picker.png)
 
 ## Ratio or rate
 
@@ -52,7 +52,7 @@ Pyanodon TURD choices are followed.
   the same amount, inputs, results and costs in separate blocks, the cheapest value in green.
   Variants can be reordered, loaded back or deleted.
 
-![Comparison](docs/compare.png)
+![Comparison](https://raw.githubusercontent.com/Kardorio/recipe-planner/master/docs/compare.png)
 
 ## Pyanodon
 
@@ -60,7 +60,7 @@ TURD choices are read from Pyanodon's own interfaces: recipes swapped out by a c
 replaced machines are not offered, machine bonuses are applied. With the research button on, a
 recipe that a TURD choice would unlock shows which choice it is.
 
-![Coke in Pyanodon](docs/py-coke.png)
+![Coke in Pyanodon](https://raw.githubusercontent.com/Kardorio/recipe-planner/master/docs/py-coke.png)
 
 ## Limits
 
