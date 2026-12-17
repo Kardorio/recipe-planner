@@ -1,5 +1,5 @@
--- Lays a solved chain out as a flow diagram: raw resources on the left, the target
--- on the right, ribbon thickness proportional to the amount carried.
+-- Lays a solved chain out as a flow diagram: inputs on the left, the target on the
+-- right, ribbon thickness proportional to the amount carried.
 local Canvas = require("scripts.canvas")
 local U = require("scripts.util")
 
@@ -25,41 +25,54 @@ local STYLE = {
 local function build(result)
   local nodes, list, links = {}, {}, {}
   local deepest = 0
+  for _, key in ipairs(result.order) do deepest = math.max(deepest, result.nodes[key].depth) end
   for _, key in ipairs(result.order) do
     local n = result.nodes[key]
-    deepest = math.max(deepest, n.depth)
-  end
-  for _, key in ipairs(result.order) do
-    local n = result.nodes[key]
-    local col = deepest - n.depth
-    if n.kind == "raw" and key ~= result.target then col = 0 end
     local node = { id = key, key = key, data = n, kind = key == result.target and "target" or n.kind,
-      col = col, own = U.visual_weight(key, n.amount), ins = {}, outs = {} }
+      col = deepest - n.depth, own = U.visual_weight(key, n.amount), ins = {}, outs = {} }
     nodes[key] = node
     list[#list + 1] = node
   end
-  local by_col = deepest + 1
-  for _, key in ipairs(U.sorted_keys(result.byproducts)) do
-    local id = "by:" .. key
-    local node = { id = id, key = key, kind = "byproduct", col = by_col,
-      data = { amount = result.byproducts[key] }, own = U.visual_weight(key, result.byproducts[key]), ins = {}, outs = {} }
-    nodes[id] = node
-    list[#list + 1] = node
-  end
-  local function link(a, b, key, amount)
-    local l = { a = a, b = b, key = key, amount = amount, weight = U.visual_weight(key, amount) }
-    links[#links + 1] = l
-    a.outs[#a.outs + 1] = l
-    b.ins[#b.ins + 1] = l
-  end
   for _, e in ipairs(result.edges) do
-    if nodes[e.from] and nodes[e.to] then link(nodes[e.from], nodes[e.to], e.from, e.amount) end
+    local a, b = nodes[e.from], nodes[e.to]
+    if a and b then
+      local l = { a = a, b = b, key = e.from, amount = e.amount, weight = U.visual_weight(e.from, e.amount) }
+      links[#links + 1] = l
+      a.outs[#a.outs + 1] = l
+      b.ins[#b.ins + 1] = l
+    end
   end
+  -- Each item sits just left of its first consumer, so no ribbon has to cross the
+  -- whole diagram. result.order lists consumers before producers.
+  local first = deepest
+  for _, key in ipairs(result.order) do
+    local node = nodes[key]
+    if key ~= result.target and #node.outs > 0 then
+      local col = math.huge
+      for _, l in ipairs(node.outs) do col = math.min(col, l.b.col - 1) end
+      node.col = col
+    end
+    first = math.min(first, node.col)
+  end
+  for _, node in ipairs(list) do node.col = node.col - first end
+  -- A by-product stays next to the recipe that makes it, one node per producer.
   for _, e in ipairs(result.byproduct_edges) do
-    local a, b = nodes[e.from], nodes["by:" .. e.to]
-    if a and b then link(a, b, e.to, e.amount) end
+    local parent = nodes[e.from]
+    if parent then
+      local id = "by:" .. e.from .. "/" .. e.to
+      local node = nodes[id]
+      if node then
+        node.data.amount = node.data.amount + e.amount
+        node.own = U.visual_weight(e.to, node.data.amount)
+      else
+        node = { id = id, key = e.to, kind = "byproduct", col = parent.col, parent = parent,
+          data = { amount = e.amount, recipe = parent.data.recipe }, own = U.visual_weight(e.to, e.amount), ins = {}, outs = {} }
+        nodes[id] = node
+        list[#list + 1] = node
+      end
+    end
   end
-  return nodes, list, links, next(result.byproducts) and by_col or deepest
+  return nodes, list, links, deepest - first
 end
 
 local function sizes(list, links)
@@ -99,13 +112,18 @@ local function order(columns, last)
     local column = columns[col]
     if not column then return end
     for _, node in ipairs(column) do
-      local sum, weight = 0, 0
-      for _, l in ipairs(use_ins and node.ins or node.outs) do
-        local other = use_ins and l.a or l.b
-        sum = sum + centre(other) * l.thickness
-        weight = weight + l.thickness
+      if not node.parent then
+        local sum, weight = 0, 0
+        for _, l in ipairs(use_ins and node.ins or node.outs) do
+          local other = use_ins and l.a or l.b
+          sum = sum + centre(other) * l.thickness
+          weight = weight + l.thickness
+        end
+        node.rank = weight > 0 and sum / weight or centre(node)
       end
-      node.rank = weight > 0 and sum / weight or centre(node)
+    end
+    for i, node in ipairs(column) do
+      if node.parent then node.rank = node.parent.rank + i * 1e-6 end
     end
     table.sort(column, function(a, b)
       if a.rank ~= b.rank then return a.rank < b.rank end
@@ -113,7 +131,7 @@ local function order(columns, last)
     end)
     stack(columns)
   end
-  for _ = 1, 4 do
+  for _ = 1, 8 do
     for col = last - 1, 0, -1 do sweep(col, false) end
     for col = 1, last do sweep(col, true) end
   end
@@ -139,26 +157,28 @@ local function place(e, x, y, w, h)
   s.top_margin, s.bottom_margin = y, -(y + h)
 end
 
-local function subtitle(node)
+local function subtitle(node, rate)
   local n = node.data
-  if node.kind == "byproduct" then return { "recipe-planner.kind-byproduct" } end
+  if node.kind == "byproduct" then return { "recipe-planner.kind-byproduct", "[recipe=" .. n.recipe .. "]" } end
   if n.kind == "expanded" then
+    local text = "[recipe=" .. n.recipe .. "]"
     if n.machine then
-      return "[entity=" .. n.machine .. "] ×" .. U.number(n.machine_count) .. (n.locked and " [img=utility/warning_icon]" or "")
+      text = text .. " [entity=" .. n.machine .. "]" .. (rate and (" ×" .. U.number(n.machine_count)) or "")
     end
-    return "[recipe=" .. n.recipe .. "]"
+    return text .. (n.locked and " [img=utility/warning_icon]" or "")
   end
   return { "recipe-planner.kind-" .. n.kind }
 end
 
-function S.tooltip(node)
+function S.tooltip(node, rate)
   local n = node.data
   local lines = { "", { "recipe-planner.tip-amount", U.name(node.key), U.number(n.amount) } }
   if node.kind == "byproduct" then return lines end
   if n.kind == "expanded" then
     lines[#lines + 1] = { "", "\n", { "recipe-planner.tip-recipe", "[recipe=" .. n.recipe .. "]", prototypes.recipe[n.recipe].localised_name, U.number(n.crafts) } }
     if n.machine then
-      lines[#lines + 1] = { "", "\n", { "recipe-planner.tip-machine", "[entity=" .. n.machine .. "]", U.number(n.machine_count) } }
+      lines[#lines + 1] = { "", "\n", rate and { "recipe-planner.tip-machine", "[entity=" .. n.machine .. "]", U.number(n.machine_count) }
+        or { "recipe-planner.tip-machine-ratio", "[entity=" .. n.machine .. "]", U.number(n.machine_seconds) } }
     end
     local e = n.effects
     if e and (e.productivity ~= 0 or e.speed ~= 0) then
@@ -181,7 +201,7 @@ function S.tooltip(node)
   return lines
 end
 
-function S.draw(player, parent, result)
+function S.draw(player, parent, result, rate)
   parent.clear()
   if not next(result.nodes) then
     Canvas.clear(player.index)
@@ -206,6 +226,12 @@ function S.draw(player, parent, result)
     P.ribbon(l.a.x + BAR_W, l.ya, l.b.x, l.yb, l.thickness, U.tint(U.color(l.key), 0.5))
   end
   for _, node in ipairs(list) do
+    if node.parent then
+      local x, top, bottom = node.x - 6, node.parent.y + HEAD + node.parent.bar, node.y + HEAD
+      local colour = U.tint(U.color(node.key), 0.9)
+      P.line(x, top, x, bottom + 3, colour, 2)
+      P.line(x, bottom + 2, node.x, bottom + 2, colour, 2)
+    end
     P.rect(node.x, node.y + HEAD, BAR_W, node.bar, U.tint(U.color(node.key), 1))
     if node.data.cycle_inputs and next(node.data.cycle_inputs) then
       P.line(node.x - 6, node.y + HEAD, node.x - 6, node.y + HEAD + node.bar, { 0.9, 0.3, 0.3, 1 }, 2, true)
@@ -228,7 +254,7 @@ function S.draw(player, parent, result)
     local button = canvas.add {
       type = "sprite-button", sprite = node.key,
       style = cycle and "red_slot_button" or STYLE[node.kind] or "slot_button",
-      tooltip = S.tooltip(node),
+      tooltip = S.tooltip(node, rate),
       tags = { rp = node.kind == "byproduct" and "focus" or "node", key = node.key },
       toggled = node.kind == "have",
     }
@@ -237,7 +263,7 @@ function S.draw(player, parent, result)
     local amount = canvas.add { type = "label", caption = U.number(node.data.amount), ignored_by_interaction = true }
     amount.style.font = "default-bold"
     place(amount, node.x + ICON + 6, node.y + LABEL_H - 1, COLUMN - ICON - 40, 17)
-    local sub = canvas.add { type = "label", caption = subtitle(node), ignored_by_interaction = true }
+    local sub = canvas.add { type = "label", caption = subtitle(node, rate), ignored_by_interaction = true }
     sub.style.font = "default-small"
     sub.style.font_color = { 0.7, 0.7, 0.7 }
     place(sub, node.x + ICON + 6, node.y + LABEL_H + 16, COLUMN - ICON - 40, 17)

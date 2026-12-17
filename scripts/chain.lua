@@ -144,7 +144,11 @@ end
 
 -- Plain numbers for side-by-side comparison of saved variants.
 function C.metrics(result)
-  local m = { raw = result.raw, have = result.have, open = result.open, byproducts = result.byproducts,
+  local inputs = {}
+  for _, source in pairs { result.raw, result.have, result.open } do
+    for k, v in pairs(source) do inputs[k] = (inputs[k] or 0) + v end
+  end
+  local m = { inputs = inputs, byproducts = result.byproducts,
     fuel = result.fuel, electric = result.electric, machine_seconds = result.machine_seconds,
     techs = 0 }
   for _ in pairs(result.techs) do m.techs = m.techs + 1 end

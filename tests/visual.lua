@@ -31,8 +31,8 @@ local steps = {
   function(player)
     check_solver(player)
     player.force.research_all_technologies()
-    local s = G.state(player)
-    s.choices = { ["item/electronic-circuit"] = "electronic-circuit", ["item/copper-cable"] = "copper-cable",
+    local p = G.project(player)
+    p.choices = { ["item/electronic-circuit"] = "electronic-circuit", ["item/copper-cable"] = "copper-cable",
       ["item/iron-plate"] = "iron-plate", ["item/copper-plate"] = "copper-plate", ["item/steel-plate"] = "steel-plate",
       ["item/advanced-circuit"] = "advanced-circuit", ["item/plastic-bar"] = "plastic-bar",
       ["fluid/petroleum-gas"] = "advanced-oil-processing" }
@@ -43,19 +43,32 @@ local steps = {
   shot("rp-picker.png"),
   function(player)
     player.gui.screen.rp_picker.destroy()
-    G.state(player).view = "tree"
+    G.project(player).view = "tree"
     G.open(player)
   end,
   shot("rp-tree.png"),
   function(player)
-    local s = G.state(player)
+    local p = G.project(player)
     G.on_click { player_index = 1, button = defines.mouse_button_type.left,
       element = { valid = true, tags = { rp = "save_variant" } } }
-    s.choices["fluid/petroleum-gas"] = "basic-oil-processing"
-    s.view = "compare"
+    p.choices["fluid/petroleum-gas"] = "basic-oil-processing"
+    p.view = "compare"
     G.open(player)
   end,
   shot("rp-compare.png"),
+  function(player)
+    G.open(player, "item/sulfur")
+    local p, ps = G.project(player)
+    assert(#ps.projects == 2 and ps.active == 2, "a new target opens a second project")
+    p.choices = { ["item/sulfur"] = "sulfur", ["fluid/petroleum-gas"] = "advanced-oil-processing" }
+    G.open(player)
+  end,
+  shot("rp-project2.png"),
+  function(player)
+    G.project(player).mode = "rate"
+    G.open(player)
+  end,
+  shot("rp-rate.png"),
   function() helpers.write_file("rp-visual-result.txt", "RP VISUAL OK\n", false) end,
 }
 

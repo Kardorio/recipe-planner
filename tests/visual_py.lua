@@ -5,9 +5,10 @@ local I = require("scripts.index")
 local T = require("scripts.turd")
 
 local function expand(player, s, levels)
+  local _, ps = G.project(player)
   for _ = 1, levels do
     local r = Chain.solve({ target = s.target, amount = s.amount, seconds = s.seconds, future = s.future,
-      choices = s.choices, have = s.have, machines = s.machines, fuels = s.fuels }, player.force)
+      choices = s.choices, have = ps.have, machines = s.machines, fuels = s.fuels }, player.force)
     for key in pairs(r.open) do
       local c = I.candidates(player.force, key, s.future)[1]
       if c then s.choices[key] = c.name end
@@ -39,7 +40,7 @@ local steps = {
       .. " iface=" .. tostring(remote.interfaces["fp-integration-pyalienlife"] ~= nil))
     report(player, "item/coke")
     report(player, "item/iron-plate")
-    local s = G.state(player)
+    local s = G.project(player)
     s.future = true
     s.target = "item/coke"
     expand(player, s, 3)
@@ -50,7 +51,7 @@ local steps = {
   shot("py-coke-picker.png"),
   function(player)
     player.gui.screen.rp_picker.destroy()
-    local s = G.state(player)
+    local s = G.project(player)
     s.target = "item/iron-plate"
     expand(player, s, 4)
     G.open(player)

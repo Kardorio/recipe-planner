@@ -26,12 +26,9 @@ script.on_configuration_changed(function()
   I.reset()
   storage.players = storage.players or {}
   storage.canvas = storage.canvas or {}
-  for index, s in pairs(storage.players) do
-    G.sanitize(s)
-    local player = game.get_player(index)
-    if player then
-      G.close(player)
-    end
+  for _, player in pairs(game.players) do
+    G.sanitize(player)
+    G.close(player)
   end
 end)
 
@@ -47,6 +44,8 @@ script.on_event(defines.events.on_gui_click, G.on_click)
 script.on_event(defines.events.on_gui_elem_changed, G.on_elem_changed)
 script.on_event(defines.events.on_gui_text_changed, G.on_text_changed)
 script.on_event(defines.events.on_gui_checked_state_changed, G.on_checked)
+script.on_event(defines.events.on_gui_selection_state_changed, G.on_selection_changed)
+script.on_event(defines.events.on_gui_switch_state_changed, G.on_switch_changed)
 script.on_event(defines.events.on_gui_closed, G.on_closed)
 
 script.on_event({ defines.events.on_research_finished, defines.events.on_research_reversed }, function(event)

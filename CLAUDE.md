@@ -24,7 +24,10 @@ porte le nom du mod). Version dans `info.json`.
   d'affichage du joueur, 1 px de mise en page = 1/32 de case). Les icônes et boutons
   sont des éléments GUI posés par-dessus, positionnés par marges (marge basse négative
   pour ne prendre aucune hauteur dans le flow vertical).
-- `scripts/gui.lua` : fenêtres et événements.
+- `scripts/gui.lua` : fenêtres et événements. État par joueur : plusieurs projets
+  (cible, mode ratio ou débit, choix de recettes, variantes), les marques « déjà
+  produit » étant communes à tous. En mode ratio, la quantité est celle d'un cycle de
+  la recette de la cible.
 
 ## Pièges
 

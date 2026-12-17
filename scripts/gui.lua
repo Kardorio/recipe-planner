@@ -10,40 +10,77 @@ local MAIN = "rp_main"
 local PICKER = "rp_picker"
 
 -- State ---------------------------------------------------------------------
+-- One player owns several projects (iron, copper...), each with its own target,
+-- recipe choices and variants. "Already produced" marks are shared by all of them.
 
-function G.state(player)
-  storage.players = storage.players or {}
-  local s = storage.players[player.index]
-  if not s then
-    s = { amount = 10, seconds = 60, future = false, view = "diagram",
-      choices = {}, have = {}, machines = {}, fuels = {}, variants = {} }
-    storage.players[player.index] = s
-  end
-  return s
+local PROJECT_FIELDS = { "target", "mode", "amount", "seconds", "future", "view", "choices", "machines", "fuels", "variants" }
+
+local function new_project(target)
+  return { target = target, mode = "ratio", amount = 10, seconds = 60, future = false, view = "diagram",
+    choices = {}, machines = {}, fuels = {}, variants = {} }
 end
 
-local function plan_of(s)
-  return { target = s.target, amount = s.amount, seconds = s.seconds, future = s.future,
-    choices = s.choices, have = s.have, machines = s.machines, fuels = s.fuels }
+function G.player_state(player)
+  storage.players = storage.players or {}
+  local ps = storage.players[player.index]
+  if not ps then
+    ps = { projects = { new_project() }, active = 1, have = {} }
+    storage.players[player.index] = ps
+  elseif not ps.projects then
+    -- Development saves kept a single chain at the top level.
+    local project = new_project()
+    for _, field in ipairs(PROJECT_FIELDS) do
+      if ps[field] ~= nil then project[field] = ps[field] end
+    end
+    project.mode = "rate"
+    ps = { projects = { project }, active = 1, have = ps.have or {} }
+    storage.players[player.index] = ps
+  end
+  if not ps.projects[ps.active] then ps.active = 1 end
+  return ps
+end
+
+function G.project(player)
+  local ps = G.player_state(player)
+  return ps.projects[ps.active], ps
+end
+
+-- In ratio mode the chain is solved for one craft of the target's recipe: "what
+-- does this recipe give me, and for what".
+local function ratio_amount(p)
+  local info = p.target and p.choices[p.target] and I.recipe(p.choices[p.target])
+  local amount = info and info.net[p.target]
+  return amount and amount > 0 and amount or 1
+end
+
+local function plan_of(p, ps)
+  local rate = p.mode == "rate"
+  return { target = p.target, amount = rate and p.amount or ratio_amount(p), seconds = rate and p.seconds or 60,
+    mode = p.mode, future = p.future, choices = p.choices, have = ps.have, machines = p.machines, fuels = p.fuels }
 end
 
 -- Drops references to prototypes a mod update removed.
-function G.sanitize(s)
-  if s.target and not U.valid(s.target) then s.target = nil end
-  for _, map in pairs { s.choices, s.have } do
-    for key in pairs(map) do if not U.valid(key) then map[key] = nil end end
+local function sanitize_project(p)
+  if p.target and not U.valid(p.target) then p.target = nil end
+  for key, recipe in pairs(p.choices) do
+    if not U.valid(key) or not I.recipe(recipe) then p.choices[key] = nil end
   end
-  for key, recipe in pairs(s.choices) do if not I.recipe(recipe) then s.choices[key] = nil end end
-  for recipe, machine in pairs(s.machines) do
-    if not prototypes.recipe[recipe] or not prototypes.entity[machine] then s.machines[recipe] = nil end
+  for recipe, machine in pairs(p.machines) do
+    if not prototypes.recipe[recipe] or not prototypes.entity[machine] then p.machines[recipe] = nil end
   end
-  for machine, fuel in pairs(s.fuels) do
-    if not prototypes.entity[machine] or not prototypes.item[fuel] then s.fuels[machine] = nil end
+  for machine, fuel in pairs(p.fuels) do
+    if not prototypes.entity[machine] or not prototypes.item[fuel] then p.fuels[machine] = nil end
   end
-  for i = #s.variants, 1, -1 do
-    local v = s.variants[i]
-    if not (v.target and U.valid(v.target)) then table.remove(s.variants, i) end
+  for i = #p.variants, 1, -1 do
+    local v = p.variants[i]
+    if not (v.plan and v.plan.target and U.valid(v.plan.target)) then table.remove(p.variants, i) end
   end
+end
+
+function G.sanitize(player)
+  local ps = G.player_state(player)
+  for key in pairs(ps.have) do if not U.valid(key) then ps.have[key] = nil end end
+  for _, p in ipairs(ps.projects) do sanitize_project(p) end
 end
 
 -- Small builders ------------------------------------------------------------
@@ -68,18 +105,23 @@ local function heading(parent, caption)
   return label
 end
 
-local function small_button(parent, key, tags, number, tooltip)
-  local b = parent.add { type = "sprite-button", sprite = key, style = "slot_button", tags = tags,
+local function small_button(parent, key, tags, number, tooltip, style)
+  local b = parent.add { type = "sprite-button", sprite = key, style = style or "slot_button", tags = tags,
     number = number, tooltip = tooltip }
   b.style.size = 28
   return b
 end
 
-local function item_row(parent, key, amount, tags)
+local function item_row(parent, key, amount, tags, style, toggled, note)
   local row = parent.add { type = "flow", direction = "horizontal" }
   row.style.vertical_align = "center"
-  small_button(row, key, tags or { rp = "node", key = key }, nil, U.name(key))
+  local b = small_button(row, key, tags or { rp = "node", key = key }, nil, U.name(key), style)
+  b.toggled = toggled == true
   row.add { type = "label", caption = { "recipe-planner.item-amount", U.name(key), U.number(amount) } }
+  if note then
+    local l = row.add { type = "label", caption = note }
+    l.style.font_color = { 0.65, 0.65, 0.65 }
+  end
   return row
 end
 
@@ -90,51 +132,80 @@ local function sorted_by_amount(map)
   end)
 end
 
+local function project_caption(p, index)
+  if p.target then return { "", U.rich(p.target), " ", U.name(p.target) } end
+  return { "recipe-planner.project-empty", index }
+end
+
 -- Totals --------------------------------------------------------------------
 
-local function totals(parent, result, s)
+local function totals(parent, result, p)
   parent.clear()
   if not next(result.nodes) then return end
-  local sections = {
-    { "recipe-planner.total-raw", result.raw, "node" },
-    { "recipe-planner.total-have", result.have, "node" },
-    { "recipe-planner.total-open", result.open, "node" },
-    { "recipe-planner.total-byproducts", result.byproducts, "focus" },
-    { "recipe-planner.total-cycles", result.cycles, "node" },
-  }
-  for _, section in ipairs(sections) do
-    if next(section[2]) then
-      heading(parent, { section[1] })
-      for _, key in ipairs(sorted_by_amount(section[2])) do
-        item_row(parent, key, section[2][key], { rp = section[3], key = key })
-      end
+  local rate = p.mode == "rate"
+
+  -- Everything the chain takes in, whatever the reason it stops there.
+  local inputs, kind = {}, {}
+  for _, source in ipairs { { result.raw, "raw" }, { result.have, "have" }, { result.open, "open" } } do
+    for key, amount in pairs(source[1]) do
+      inputs[key] = (inputs[key] or 0) + amount
+      kind[key] = source[2]
+    end
+  end
+  heading(parent, rate and { "recipe-planner.total-inputs" } or { "recipe-planner.total-inputs-ratio", U.rich(p.target), U.number(result.nodes[p.target].amount) })
+  for _, key in ipairs(sorted_by_amount(inputs)) do
+    local k = kind[key]
+    item_row(parent, key, inputs[key], { rp = "node", key = key }, k == "open" and "yellow_slot_button" or nil, k == "have",
+      k ~= "raw" and { "recipe-planner.input-" .. k } or nil)
+  end
+  if next(result.byproducts) then
+    heading(parent, { "recipe-planner.total-byproducts" })
+    for _, key in ipairs(sorted_by_amount(result.byproducts)) do
+      item_row(parent, key, result.byproducts[key], { rp = "focus", key = key })
+    end
+  end
+  if next(result.cycles) then
+    heading(parent, { "recipe-planner.total-cycles" })
+    for _, key in ipairs(sorted_by_amount(result.cycles)) do
+      item_row(parent, key, result.cycles[key], { rp = "node", key = key })
     end
   end
 
   heading(parent, { "recipe-planner.total-machines" })
-  parent.add { type = "label", caption = { "recipe-planner.machine-time", U.number(result.machine_seconds), U.number(s.seconds) } }
   local machines = {}
   for _, key in ipairs(result.order) do
     local n = result.nodes[key]
-    if n.machine then machines[n.machine] = (machines[n.machine] or 0) + n.machine_count end
+    if n.machine then
+      machines[n.machine] = (machines[n.machine] or 0) + (rate and n.machine_count or n.machine_seconds)
+    end
+  end
+  if rate then
+    parent.add { type = "label", caption = { "recipe-planner.machine-time", U.number(result.machine_seconds), U.number(p.seconds) } }
+  else
+    parent.add { type = "label", caption = { "recipe-planner.machine-time-ratio", U.number(result.machine_seconds) } }
   end
   for _, name in ipairs(sorted_by_amount(machines)) do
-    parent.add { type = "label", caption = { "", "[entity=", name, "] ", { "recipe-planner.item-amount", prototypes.entity[name].localised_name, U.number(machines[name]) } } }
+    local value = rate and U.number(machines[name]) or { "recipe-planner.seconds-value", U.number(machines[name]) }
+    parent.add { type = "label", caption = { "", "[entity=", name, "] ", { "recipe-planner.item-amount", prototypes.entity[name].localised_name, value } } }
   end
 
   heading(parent, { "recipe-planner.total-energy" })
   local any = false
   if result.electric > 0 then
     any = true
-    parent.add { type = "label", caption = { "recipe-planner.electric", U.joules(result.electric), U.watts(result.electric / s.seconds) } }
+    if rate then
+      parent.add { type = "label", caption = { "recipe-planner.electric", U.joules(result.electric), U.watts(result.electric / p.seconds) } }
+    else
+      parent.add { type = "label", caption = { "recipe-planner.electric-ratio", U.joules(result.electric) } }
+    end
   end
   for _, fuel in ipairs(sorted_by_amount(result.fuel)) do
     any = true
     item_row(parent, U.key("item", fuel), result.fuel[fuel], { rp = "node", key = U.key("item", fuel) })
   end
-  for kind, joules in pairs(result.other_energy) do
+  for energy_kind, joules in pairs(result.other_energy) do
     any = true
-    parent.add { type = "label", caption = { "recipe-planner.energy-" .. kind, U.joules(joules) } }
+    parent.add { type = "label", caption = { "recipe-planner.energy-" .. energy_kind, U.joules(joules) } }
   end
   if not any then parent.add { type = "label", caption = { "recipe-planner.none" } } end
 
@@ -154,7 +225,7 @@ end
 
 -- Tree view -----------------------------------------------------------------
 
-local function tree(parent, result)
+local function tree(parent, result, rate)
   parent.clear()
   if not next(result.nodes) then
     parent.add { type = "label", caption = { "recipe-planner.empty" } }
@@ -174,14 +245,16 @@ local function tree(parent, result)
     local style = n.kind == "open" and "yellow_slot_button" or "slot_button"
     if n.cycle_inputs and next(n.cycle_inputs) then style = "red_slot_button" end
     local b = line.add { type = "sprite-button", sprite = key, style = style, toggled = n.kind == "have",
-      tags = { rp = "node", key = key }, tooltip = Sankey.tooltip { key = key, kind = n.kind, data = n } }
+      tags = { rp = "node", key = key }, tooltip = Sankey.tooltip({ key = key, kind = n.kind, data = n }, rate) }
     b.style.size = 32
-    local caption = { "", U.name(key), "  [font=default-bold]", U.number(amount), "[/font]" }
-    line.add { type = "label", caption = caption }
+    line.add { type = "label", caption = { "", U.name(key), "  [font=default-bold]", U.number(amount), "[/font]" } }
     local detail
+    local share = n.amount > 0 and amount / n.amount or 0
     if n.kind == "expanded" then
-      detail = "[recipe=" .. n.recipe .. "] ×" .. U.number(n.crafts * amount / n.amount)
-      if n.machine then detail = detail .. "   [entity=" .. n.machine .. "] ×" .. U.number(n.machine_count * amount / n.amount) end
+      detail = "[recipe=" .. n.recipe .. "] ×" .. U.number(n.crafts * share)
+      if n.machine then
+        detail = detail .. "   [entity=" .. n.machine .. "]" .. (rate and (" ×" .. U.number(n.machine_count * share)) or "")
+      end
       if n.tech then detail = detail .. "   [technology=" .. n.tech .. "]" end
     else
       detail = { "recipe-planner.kind-" .. n.kind }
@@ -194,7 +267,6 @@ local function tree(parent, result)
     end
     seen[key] = true
     -- Children are shown pro rata when the item feeds several consumers.
-    local share = n.amount > 0 and amount / n.amount or 0
     for _, e in ipairs(children[key] or {}) do row(e.from, e.amount * share, depth + 1) end
   end
   row(result.target, result.nodes[result.target].amount, 0)
@@ -202,25 +274,30 @@ end
 
 -- Comparison ----------------------------------------------------------------
 
-local function compare(parent, player, s, current)
+local function compare(parent, player, p, ps, current_plan, current)
   parent.clear()
-  local columns = { { name = { "recipe-planner.current" }, metrics = Chain.metrics(current), target = s.target } }
-  for i, v in ipairs(s.variants) do
-    local result = Chain.solve(v.plan, player.force)
-    columns[#columns + 1] = { name = v.name, metrics = Chain.metrics(result), index = i, target = v.plan.target,
-      amount = v.plan.amount }
+  local columns = { { name = { "recipe-planner.current" }, metrics = Chain.metrics(current) } }
+  for i, v in ipairs(p.variants) do
+    -- Every variant is solved for the current amount, so the routes compare like for like.
+    local plan = U.copy(v.plan)
+    plan.have = ps.have
+    if plan.target == current_plan.target then plan.amount, plan.seconds = current_plan.amount, current_plan.seconds end
+    columns[#columns + 1] = { name = v.name, metrics = Chain.metrics(Chain.solve(plan, player.force)), index = i,
+      recipe = plan.choices[plan.target] }
   end
   if #columns == 1 then
     parent.add { type = "label", caption = { "recipe-planner.no-variants" } }
     return
   end
+  parent.add { type = "label", caption = { "recipe-planner.compare-for", U.rich(current_plan.target), U.number(current_plan.amount) } }
   local t = parent.add { type = "table", column_count = #columns + 1, draw_horizontal_lines = true, draw_vertical_lines = true }
   t.style.horizontal_spacing = 12
   t.add { type = "label", caption = "" }
+  columns[1].recipe = p.choices[p.target]
   for _, c in ipairs(columns) do
     local head = t.add { type = "flow", direction = "vertical" }
     head.add { type = "label", caption = c.name }.style.font = "default-bold"
-    if c.target then head.add { type = "label", caption = U.rich(c.target) .. " ×" .. U.number(c.amount or s.amount) } end
+    if c.recipe then head.add { type = "label", caption = "[recipe=" .. c.recipe .. "]" } end
     if c.index then
       local buttons = head.add { type = "flow", direction = "horizontal" }
       buttons.add { type = "sprite-button", style = "tool_button", sprite = "utility/import", tooltip = { "recipe-planner.load-variant" },
@@ -239,23 +316,22 @@ local function compare(parent, player, s, current)
     end
     for i = 1, #columns do
       local v = values[i]
-      local label = t.add { type = "label", caption = v and (format or U.number)(v) or "-" }
+      local label = t.add { type = "label", caption = v and v ~= 0 and (format or U.number)(v) or "-" }
       if lower_is_better and v and best and v == best then label.style.font_color = { 0.5, 0.9, 0.5 } end
     end
   end
-  local function keyed(field, caption_prefix)
+  local function keyed(field, caption_prefix, lower_is_better)
     local keys = {}
     for _, c in ipairs(columns) do for k in pairs(c.metrics[field]) do keys[k] = true end end
     for _, k in ipairs(U.sorted_keys(keys)) do
       local values = {}
-      for i, c in ipairs(columns) do values[i] = c.metrics[field][k] end
-      metric_row({ "", caption_prefix, U.rich(k), " ", U.name(k) }, values, field ~= "byproducts")
+      -- An input a route does not use costs it nothing: zero, not missing.
+      for i, c in ipairs(columns) do values[i] = c.metrics[field][k] or 0 end
+      metric_row({ "", caption_prefix, U.rich(k), " ", U.name(k) }, values, lower_is_better)
     end
   end
-  keyed("raw", "")
-  keyed("have", "")
-  keyed("open", "")
-  keyed("byproducts", "+ ")
+  keyed("inputs", "", true)
+  keyed("byproducts", "+ ", false)
   local fuels = {}
   for _, c in ipairs(columns) do for k in pairs(c.metrics.fuel) do fuels[k] = true end end
   for _, k in ipairs(U.sorted_keys(fuels)) do
@@ -280,51 +356,77 @@ local function window_size(player)
   return math.min(1500, math.floor(res.width / scale) - 60), math.min(900, math.floor(res.height / scale) - 80)
 end
 
-local function view_button(parent, s, view)
+local function view_button(parent, p, view)
   local b = parent.add { type = "button", caption = { "recipe-planner.view-" .. view }, tags = { rp = "view", view = view } }
-  b.enabled = s.view ~= view
+  b.enabled = p.view ~= view
   b.style.minimal_width = 90
   return b
 end
 
+local function spacer(parent)
+  local s = parent.add { type = "empty-widget" }
+  s.style.horizontally_stretchable = true
+end
+
 local function build_main(player)
-  local s = G.state(player)
+  local p, ps = G.project(player)
   local width, height = window_size(player)
   local frame = player.gui.screen.add { type = "frame", name = MAIN, direction = "vertical" }
   frame.style.width, frame.style.height = width, height
   titlebar(frame, { "recipe-planner.title" }, "close")
 
-  local bar = frame.add { type = "frame", style = "subheader_frame", direction = "horizontal" }
-  bar.style.horizontally_stretchable = true
+  local projects = frame.add { type = "frame", style = "subheader_frame", direction = "horizontal" }
+  projects.style.horizontally_stretchable = true
+  projects.style.vertical_align = "center"
+  projects.add { type = "label", caption = { "recipe-planner.project" } }.style.left_margin = 8
+  local items = {}
+  for i, project in ipairs(ps.projects) do items[i] = project_caption(project, i) end
+  local dropdown = projects.add { type = "drop-down", items = items, selected_index = ps.active, tags = { rp = "project" } }
+  dropdown.style.minimal_width = 220
+  projects.add { type = "sprite-button", style = "tool_button", sprite = "utility/add", tooltip = { "recipe-planner.new-project" },
+    tags = { rp = "new_project" } }
+  local delete = projects.add { type = "sprite-button", style = "tool_button_red", sprite = "utility/trash",
+    tooltip = { "recipe-planner.delete-project" }, tags = { rp = "delete_project" } }
+  delete.enabled = #ps.projects > 1
+  spacer(projects)
+  for _, view in ipairs { "diagram", "tree", "compare" } do view_button(projects, p, view) end
+
+  local bar = frame.add { type = "flow", direction = "horizontal" }
   bar.style.vertical_align = "center"
-  local kind, target_name
-  if s.target then kind, target_name = U.split(s.target) end
-  bar.add { type = "choose-elem-button", elem_type = "item", name = "rp_target_item", tags = { rp = "target", kind = "item" },
-    item = kind == "item" and target_name or nil, tooltip = { "recipe-planner.pick-item" } }
-  bar.add { type = "choose-elem-button", elem_type = "fluid", name = "rp_target_fluid", tags = { rp = "target", kind = "fluid" },
-    fluid = kind == "fluid" and target_name or nil, tooltip = { "recipe-planner.pick-fluid" } }
-  bar.add { type = "label", caption = { "recipe-planner.amount" } }
-  local amount = bar.add { type = "textfield", name = "rp_amount", text = tostring(s.amount), numeric = true,
-    allow_decimal = true, style = "short_number_textfield", tags = { rp = "amount" } }
-  amount.style.width = 70
-  bar.add { type = "label", caption = { "recipe-planner.in" } }
-  local seconds = bar.add { type = "textfield", name = "rp_seconds", text = tostring(s.seconds), numeric = true,
-    allow_decimal = true, style = "short_number_textfield", tags = { rp = "seconds" } }
-  seconds.style.width = 60
-  bar.add { type = "label", caption = { "recipe-planner.seconds" } }
-  bar.add { type = "checkbox", caption = { "recipe-planner.future" }, state = s.future, tooltip = { "recipe-planner.future-tip" },
+  bar.style.horizontal_spacing = 8
+  bar.style.padding = { 6, 8, 6, 8 }
+  bar.add { type = "label", caption = { "recipe-planner.produce" } }.style.font = "default-bold"
+  local signal
+  if p.target then
+    local kind, name = U.split(p.target)
+    signal = { type = kind, name = name }
+  end
+  bar.add { type = "choose-elem-button", elem_type = "signal", signal = signal, tags = { rp = "target" },
+    tooltip = { "recipe-planner.pick-target" } }
+  bar.add { type = "switch", switch_state = p.mode == "rate" and "right" or "left",
+    left_label_caption = { "recipe-planner.mode-ratio" }, left_label_tooltip = { "recipe-planner.mode-ratio-tip" },
+    right_label_caption = { "recipe-planner.mode-rate" }, right_label_tooltip = { "recipe-planner.mode-rate-tip" },
+    tags = { rp = "mode" } }
+  if p.mode == "rate" then
+    local amount = bar.add { type = "textfield", text = tostring(p.amount), numeric = true,
+      allow_decimal = true, style = "short_number_textfield", tags = { rp = "amount" } }
+    amount.style.width = 70
+    bar.add { type = "label", caption = { "recipe-planner.in" } }
+    local seconds = bar.add { type = "textfield", text = tostring(p.seconds), numeric = true,
+      allow_decimal = true, style = "short_number_textfield", tags = { rp = "seconds" } }
+    seconds.style.width = 60
+    bar.add { type = "label", caption = { "recipe-planner.seconds" } }
+  end
+  bar.add { type = "checkbox", caption = { "recipe-planner.future" }, state = p.future, tooltip = { "recipe-planner.future-tip" },
     tags = { rp = "future" } }
-  local spacer = bar.add { type = "empty-widget" }
-  spacer.style.horizontally_stretchable = true
-  for _, view in ipairs { "diagram", "tree", "compare" } do view_button(bar, s, view) end
-  bar.add { type = "sprite-button", style = "tool_button", sprite = "utility/export", tooltip = { "recipe-planner.save-variant" },
+  spacer(bar)
+  bar.add { type = "button", caption = { "recipe-planner.save-variant" }, tooltip = { "recipe-planner.save-variant-tip" },
     tags = { rp = "save_variant" } }
   bar.add { type = "sprite-button", style = "tool_button_red", sprite = "utility/reset", tooltip = { "recipe-planner.reset" },
     tags = { rp = "reset" } }
 
   local body = frame.add { type = "flow", direction = "horizontal", name = "rp_body" }
   body.style.horizontal_spacing = 8
-  body.style.horizontally_stretchable = true
   body.style.vertically_stretchable = true
   local content_frame = body.add { type = "frame", style = "inside_deep_frame", direction = "vertical" }
   content_frame.style.width = width - 340
@@ -348,41 +450,41 @@ local function build_main(player)
   return frame
 end
 
-local function content_of(frame)
-  return frame.rp_body.children[1].rp_content
-end
-
-local function totals_of(frame)
-  return frame.rp_body.children[2].rp_totals
-end
-
 function G.refresh(player)
   local frame = player.gui.screen[MAIN]
   if not frame then return end
-  local s = G.state(player)
-  local result = Chain.solve(plan_of(s), player.force)
-  local content = content_of(frame)
-  if s.view == "diagram" then
-    Sankey.draw(player, content, result)
+  local p, ps = G.project(player)
+  local plan = plan_of(p, ps)
+  local result = Chain.solve(plan, player.force)
+  local content = frame.rp_body.children[1].rp_content
+  local rate = p.mode == "rate"
+  if p.view == "diagram" then
+    Sankey.draw(player, content, result, rate)
   else
     Canvas.clear(player.index)
     content.clear()
-    if s.view == "tree" then
-      local pad = content.add { type = "flow", direction = "vertical" }
-      pad.style.padding = 8
-      tree(pad, result)
-    else
-      local pad = content.add { type = "flow", direction = "vertical" }
-      pad.style.padding = 8
-      compare(pad, player, s, result)
-    end
+    local pad = content.add { type = "flow", direction = "vertical" }
+    pad.style.padding = 8
+    if p.view == "tree" then tree(pad, result, rate) else compare(pad, player, p, ps, plan, result) end
   end
-  totals(totals_of(frame), result, s)
+  totals(frame.rp_body.children[2].rp_totals, result, p)
 end
 
 function G.open(player, target)
-  local s = G.state(player)
-  if target then s.target = target end
+  local p, ps = G.project(player)
+  if target and target ~= p.target then
+    -- Opening on an item reuses the project already planning it, or starts one.
+    local found
+    for i, project in ipairs(ps.projects) do if project.target == target then found = i end end
+    if found then
+      ps.active = found
+    elseif p.target == nil then
+      p.target = target
+    else
+      ps.projects[#ps.projects + 1] = new_project(target)
+      ps.active = #ps.projects
+    end
+  end
   local frame = player.gui.screen[MAIN]
   if frame then frame.destroy() end
   build_main(player)
@@ -401,12 +503,6 @@ function G.toggle(player, target)
   if player.gui.screen[MAIN] and not target then G.close(player) else G.open(player, target) end
 end
 
-function G.rebuild_all()
-  for _, player in pairs(game.players) do
-    if player.gui.screen[MAIN] then G.open(player) end
-  end
-end
-
 function G.refresh_force(force)
   for _, player in pairs(force.players) do
     if player.gui.screen[MAIN] then G.refresh(player) end
@@ -416,14 +512,14 @@ end
 
 -- Recipe picker -------------------------------------------------------------
 
-local function recipe_line(parent, s, force, key, candidate)
+local function recipe_line(parent, p, force, key, candidate)
   local info = I.recipe(candidate.name)
   local recipe = prototypes.recipe[candidate.name]
   local row = parent.add { type = "frame", style = "inside_shallow_frame", direction = "horizontal" }
   row.style.padding = 4
   row.style.horizontally_stretchable = true
   row.style.vertical_align = "center"
-  local chosen = s.choices[key] == candidate.name
+  local chosen = p.choices[key] == candidate.name
   local pick = row.add { type = "sprite-button", sprite = "recipe/" .. candidate.name,
     style = chosen and "yellow_slot_button" or "slot_button",
     tooltip = { "recipe-planner.pick-recipe", recipe.localised_name }, tags = { rp = "pick", key = key, recipe = candidate.name } }
@@ -454,18 +550,21 @@ local function recipe_line(parent, s, force, key, candidate)
     return a < b
   end)) do
     if info.net[k] > 0 then
-      local b = small_button(flow, k, { rp = "none" }, info.net[k], U.name(k))
-      if k ~= key then b.style = "red_slot_button"; b.style.size = 28; b.tooltip = { "recipe-planner.byproduct-tip", U.name(k) } end
+      if k == key then
+        small_button(flow, k, { rp = "none" }, info.net[k], U.name(k))
+      else
+        small_button(flow, k, { rp = "none" }, info.net[k], { "recipe-planner.byproduct-tip", U.name(k) }, "red_slot_button")
+      end
     end
   end
 end
 
-local function machine_section(parent, s, force, key)
-  local recipe = s.choices[key]
+local function machine_section(parent, p, force, key)
+  local recipe = p.choices[key]
   if not recipe or not I.recipe(recipe) then return end
   local machines = I.machines(recipe, force)
   if #machines == 0 then return end
-  local current = s.machines[recipe]
+  local current = p.machines[recipe]
   if not (current and prototypes.entity[current]) then current = I.default_machine(force, recipe) end
   heading(parent, { "recipe-planner.machine" })
   local row = parent.add { type = "flow", direction = "horizontal" }
@@ -477,7 +576,7 @@ local function machine_section(parent, s, force, key)
   end
   local fuels = I.fuels(current)
   if #fuels > 0 then
-    local fuel = s.fuels[current]
+    local fuel = p.fuels[current]
     if not (fuel and prototypes.item[fuel]) then fuel = I.default_fuel(current) end
     heading(parent, { "recipe-planner.fuel" })
     local frow = parent.add { type = "table", column_count = 10 }
@@ -494,7 +593,7 @@ function G.open_picker(player, key)
   local old = player.gui.screen[PICKER]
   local location = old and old.location
   if old then old.destroy() end
-  local s = G.state(player)
+  local p, ps = G.project(player)
   local frame = player.gui.screen.add { type = "frame", name = PICKER, direction = "vertical", tags = { key = key } }
   frame.style.width = 720
   frame.style.maximal_height = 700
@@ -505,19 +604,19 @@ function G.open_picker(player, key)
   local actions = inner.add { type = "flow", direction = "horizontal" }
   actions.style.vertical_align = "center"
   actions.style.horizontal_spacing = 12
-  if key ~= s.target then
-    actions.add { type = "checkbox", caption = { "recipe-planner.have" }, state = s.have[key] == true,
+  if key ~= p.target then
+    actions.add { type = "checkbox", caption = { "recipe-planner.have" }, state = ps.have[key] == true,
       tooltip = { "recipe-planner.have-tip" }, tags = { rp = "have", key = key } }
   end
   local leaf = actions.add { type = "button", caption = { "recipe-planner.leaf" }, tooltip = { "recipe-planner.leaf-tip" },
     tags = { rp = "unpick", key = key } }
-  leaf.enabled = s.choices[key] ~= nil
-  if key ~= s.target then
+  leaf.enabled = p.choices[key] ~= nil
+  if key ~= p.target then
     actions.add { type = "button", caption = { "recipe-planner.focus" }, tooltip = { "recipe-planner.focus-tip" },
       tags = { rp = "focus", key = key } }
   end
 
-  local candidates = I.candidates(player.force, key, s.future)
+  local candidates = I.candidates(player.force, key, p.future)
   heading(inner, { "recipe-planner.recipes", #candidates })
   if #candidates == 0 then
     inner.add { type = "label", caption = I.is_raw(key) and { "recipe-planner.no-recipe-raw" } or { "recipe-planner.no-recipe" } }
@@ -525,8 +624,8 @@ function G.open_picker(player, key)
   local list = inner.add { type = "scroll-pane", vertical_scroll_policy = "auto" }
   list.style.maximal_height = 420
   list.style.horizontally_stretchable = true
-  for _, candidate in ipairs(candidates) do recipe_line(list, s, player.force, key, candidate) end
-  machine_section(inner, s, player.force, key)
+  for _, candidate in ipairs(candidates) do recipe_line(list, p, player.force, key, candidate) end
+  machine_section(inner, p, player.force, key)
 
   if location then frame.location = location else frame.auto_center = true end
   frame.bring_to_front()
@@ -539,6 +638,10 @@ local function parse(text)
   if n and n > 0 and n < 1e12 then return n end
 end
 
+local function close_picker(player)
+  if player.gui.screen[PICKER] then player.gui.screen[PICKER].destroy() end
+end
+
 function G.on_click(event)
   local element = event.element
   if not (element and element.valid) then return end
@@ -546,63 +649,75 @@ function G.on_click(event)
   local action = tags and tags.rp
   if not action then return end
   local player = game.get_player(event.player_index)
-  local s = G.state(player)
+  local p, ps = G.project(player)
 
   if action == "close" then
     G.close(player)
   elseif action == "picker_close" then
-    player.gui.screen[PICKER].destroy()
+    close_picker(player)
   elseif action == "node" then
-    if event.button == defines.mouse_button_type.right and tags.key ~= s.target then
-      s.have[tags.key] = (not s.have[tags.key]) or nil
+    if event.button == defines.mouse_button_type.right and tags.key ~= p.target then
+      ps.have[tags.key] = (not ps.have[tags.key]) or nil
       G.refresh(player)
     else
       G.open_picker(player, tags.key)
     end
   elseif action == "focus" then
-    s.target = tags.key
-    if player.gui.screen[PICKER] then player.gui.screen[PICKER].destroy() end
-    G.open(player)
+    close_picker(player)
+    G.open(player, tags.key)
   elseif action == "pick" then
-    s.choices[tags.key] = tags.recipe
+    p.choices[tags.key] = tags.recipe
     G.refresh(player)
     G.open_picker(player, tags.key)
   elseif action == "unpick" then
-    s.choices[tags.key] = nil
+    p.choices[tags.key] = nil
     G.refresh(player)
     G.open_picker(player, tags.key)
   elseif action == "machine" then
-    s.machines[tags.recipe] = tags.machine
+    p.machines[tags.recipe] = tags.machine
     G.refresh(player)
     G.open_picker(player, tags.key)
   elseif action == "fuel" then
-    s.fuels[tags.machine] = tags.fuel
+    p.fuels[tags.machine] = tags.fuel
     G.refresh(player)
     G.open_picker(player, tags.key)
   elseif action == "view" then
-    s.view = tags.view
+    p.view = tags.view
     G.open(player)
+  elseif action == "new_project" then
+    close_picker(player)
+    ps.projects[#ps.projects + 1] = new_project()
+    ps.active = #ps.projects
+    G.open(player)
+  elseif action == "delete_project" then
+    if #ps.projects > 1 then
+      close_picker(player)
+      table.remove(ps.projects, ps.active)
+      ps.active = math.min(ps.active, #ps.projects)
+      G.open(player)
+    end
   elseif action == "save_variant" then
-    if s.target then
-      s.variants[#s.variants + 1] = { name = { "recipe-planner.variant-name", #s.variants + 1 }, plan = U.copy(plan_of(s)) }
-      player.print({ "recipe-planner.variant-saved", #s.variants })
-      if s.view == "compare" then G.refresh(player) end
+    if p.target then
+      local plan = U.copy(plan_of(p, ps))
+      plan.have = nil
+      p.variants[#p.variants + 1] = { name = { "recipe-planner.variant-name", #p.variants + 1 }, plan = plan }
+      player.print({ "recipe-planner.variant-saved", #p.variants })
+      if p.view == "compare" then G.refresh(player) end
     end
   elseif action == "load_variant" then
-    local v = s.variants[tags.index]
+    local v = p.variants[tags.index]
     if v then
-      local p = U.copy(v.plan)
-      s.target, s.amount, s.seconds, s.future = p.target, p.amount, p.seconds, p.future
-      s.choices, s.machines, s.fuels = p.choices, p.machines, p.fuels
-      s.view = "diagram"
+      local plan = U.copy(v.plan)
+      p.choices, p.machines, p.fuels, p.future = plan.choices, plan.machines, plan.fuels, plan.future
+      p.view = "diagram"
       G.open(player)
     end
   elseif action == "delete_variant" then
-    table.remove(s.variants, tags.index)
+    table.remove(p.variants, tags.index)
     G.refresh(player)
   elseif action == "reset" then
-    s.choices, s.machines, s.fuels = {}, {}, {}
-    if player.gui.screen[PICKER] then player.gui.screen[PICKER].destroy() end
+    p.choices, p.machines, p.fuels = {}, {}, {}
+    close_picker(player)
     G.refresh(player)
   end
 end
@@ -611,13 +726,35 @@ function G.on_elem_changed(event)
   local element = event.element
   if not (element and element.valid and element.tags.rp == "target") then return end
   local player = game.get_player(event.player_index)
-  local s = G.state(player)
+  local p = G.project(player)
   local value = element.elem_value
   if value then
-    s.target = U.key(element.tags.kind, type(value) == "table" and value.name or value)
-  elseif s.target and U.split(s.target) == element.tags.kind then
-    s.target = nil
+    local kind = value.type or "item"
+    if kind == "item" or kind == "fluid" then p.target = U.key(kind, value.name) end
+  else
+    p.target = nil
   end
+  close_picker(player)
+  G.open(player)
+end
+
+function G.on_selection_changed(event)
+  local element = event.element
+  if not (element and element.valid and element.tags.rp == "project") then return end
+  local player = game.get_player(event.player_index)
+  local ps = G.player_state(player)
+  if ps.projects[element.selected_index] then
+    ps.active = element.selected_index
+    close_picker(player)
+    G.open(player)
+  end
+end
+
+function G.on_switch_changed(event)
+  local element = event.element
+  if not (element and element.valid and element.tags.rp == "mode") then return end
+  local player = game.get_player(event.player_index)
+  G.project(player).mode = element.switch_state == "right" and "rate" or "ratio"
   G.open(player)
 end
 
@@ -629,7 +766,7 @@ function G.on_text_changed(event)
   local value = parse(element.text)
   if not value then return end
   local player = game.get_player(event.player_index)
-  G.state(player)[action] = value
+  G.project(player)[action] = value
   G.refresh(player)
 end
 
@@ -637,13 +774,13 @@ function G.on_checked(event)
   local element = event.element
   if not (element and element.valid) then return end
   local player = game.get_player(event.player_index)
-  local s = G.state(player)
+  local p, ps = G.project(player)
   if element.tags.rp == "future" then
-    s.future = element.state
+    p.future = element.state
     G.refresh(player)
     if player.gui.screen[PICKER] then G.open_picker(player, player.gui.screen[PICKER].tags.key) end
   elseif element.tags.rp == "have" then
-    s.have[element.tags.key] = element.state or nil
+    ps.have[element.tags.key] = element.state or nil
     G.refresh(player)
   end
 end
