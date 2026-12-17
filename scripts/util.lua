@@ -51,7 +51,8 @@ function U.number(n)
   if a >= 100 then return string.format("%.0f", n) end
   if a >= 10 then return trim(string.format("%.1f", n)) end
   if a >= 0.01 or a == 0 then return trim(string.format("%.2f", n)) end
-  return string.format("%.1e", n)
+  if a >= 0.0001 then return trim(string.format("%.4f", n)) end
+  return "< 0.0001"
 end
 
 local function scaled(n, unit)

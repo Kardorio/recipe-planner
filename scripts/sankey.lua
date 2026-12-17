@@ -12,6 +12,7 @@ local ICON = 32
 local HEAD = LABEL_H + ICON + 6
 local GAP = 24
 local MARGIN = 24
+local HEADER = 26
 local MAX_BAR = 120
 local MIN_BAR = 6
 local MIN_RIBBON = 2
@@ -55,20 +56,30 @@ local function build(result)
     first = math.min(first, node.col)
   end
   for _, node in ipairs(list) do node.col = node.col - first end
-  -- A by-product stays next to the recipe that makes it, one node per producer.
+  -- Every result of the chain shares the target's column: by-products have to leave
+  -- the factory too. One that the target's own recipe makes hangs off the target.
+  local target, last = nodes[result.target], deepest - first
   for _, e in ipairs(result.byproduct_edges) do
-    local parent = nodes[e.from]
-    if parent then
-      local id = "by:" .. e.from .. "/" .. e.to
+    local producer = nodes[e.from]
+    if producer then
+      local id = "by:" .. e.to
       local node = nodes[id]
-      if node then
-        node.data.amount = node.data.amount + e.amount
-        node.own = U.visual_weight(e.to, node.data.amount)
-      else
-        node = { id = id, key = e.to, kind = "byproduct", col = parent.col, parent = parent,
-          data = { amount = e.amount, recipe = parent.data.recipe }, own = U.visual_weight(e.to, e.amount), ins = {}, outs = {} }
+      if not node then
+        node = { id = id, key = e.to, kind = "byproduct", col = last, data = { amount = 0, recipes = {} },
+          own = 0, ins = {}, outs = {} }
         nodes[id] = node
         list[#list + 1] = node
+      end
+      node.data.amount = node.data.amount + e.amount
+      node.own = U.visual_weight(e.to, node.data.amount)
+      node.data.recipes[#node.data.recipes + 1] = producer.data.recipe
+      if producer == target then
+        node.parent = target
+      else
+        local l = { a = producer, b = node, key = e.to, amount = e.amount, weight = U.visual_weight(e.to, e.amount) }
+        links[#links + 1] = l
+        producer.outs[#producer.outs + 1] = l
+        node.ins[#node.ins + 1] = l
       end
     end
   end
@@ -95,7 +106,7 @@ local function centre(node) return node.y + HEAD + node.bar / 2 end
 local function stack(columns)
   local tallest = 0
   for _, column in pairs(columns) do
-    local y = MARGIN
+    local y = MARGIN + HEADER
     for _, node in ipairs(column) do
       node.y = y
       y = y + node.height + GAP
@@ -112,7 +123,9 @@ local function order(columns, last)
     local column = columns[col]
     if not column then return end
     for _, node in ipairs(column) do
-      if not node.parent then
+      if node.kind == "target" then
+        node.rank = -math.huge
+      elseif not node.parent or #node.ins > 0 then
         local sum, weight = 0, 0
         for _, l in ipairs(use_ins and node.ins or node.outs) do
           local other = use_ins and l.a or l.b
@@ -123,7 +136,7 @@ local function order(columns, last)
       end
     end
     for i, node in ipairs(column) do
-      if node.parent then node.rank = node.parent.rank + i * 1e-6 end
+      if node.parent and #node.ins == 0 then node.rank = -1e12 + i end
     end
     table.sort(column, function(a, b)
       if a.rank ~= b.rank then return a.rank < b.rank end
@@ -159,7 +172,11 @@ end
 
 local function subtitle(node, rate)
   local n = node.data
-  if node.kind == "byproduct" then return { "recipe-planner.kind-byproduct", "[recipe=" .. n.recipe .. "]" } end
+  if node.kind == "byproduct" then
+    local icons = ""
+    for _, recipe in ipairs(n.recipes) do icons = icons .. "[recipe=" .. recipe .. "]" end
+    return { "recipe-planner.kind-byproduct", icons }
+  end
   if n.kind == "expanded" then
     local text = "[recipe=" .. n.recipe .. "]"
     if n.machine then
@@ -222,15 +239,18 @@ function S.draw(player, parent, result, rate)
   local width = MARGIN * 2 + last * COLUMN + 200
 
   local P = Canvas.begin(player, width, height, BACKGROUND)
+  local divider = MARGIN + last * COLUMN - 28
+  if last > 0 then P.line(divider, MARGIN - 8, divider, height - 8, { 0.45, 0.45, 0.48, 1 }, 2) end
   for _, l in ipairs(links) do
     P.ribbon(l.a.x + BAR_W, l.ya, l.b.x, l.yb, l.thickness, U.tint(U.color(l.key), 0.5))
   end
   for _, node in ipairs(list) do
     if node.parent then
-      local x, top, bottom = node.x - 6, node.parent.y + HEAD + node.parent.bar, node.y + HEAD
+      local x, top, bottom = node.x + BAR_W + 6, node.parent.y + HEAD + node.parent.bar, node.y + HEAD
       local colour = U.tint(U.color(node.key), 0.9)
       P.line(x, top, x, bottom + 3, colour, 2)
-      P.line(x, bottom + 2, node.x, bottom + 2, colour, 2)
+      P.line(x, top - 2, node.x + BAR_W, top - 2, colour, 2)
+      P.line(x, bottom + 2, node.x + BAR_W, bottom + 2, colour, 2)
     end
     P.rect(node.x, node.y + HEAD, BAR_W, node.bar, U.tint(U.color(node.key), 1))
     if node.data.cycle_inputs and next(node.data.cycle_inputs) then
@@ -244,6 +264,10 @@ function S.draw(player, parent, result, rate)
   local camera = Canvas.camera(canvas, player, P)
   place(camera, 0, 0, width, height)
 
+  local header = canvas.add { type = "label", caption = { "recipe-planner.results" }, ignored_by_interaction = true }
+  header.style.font = "default-large-bold"
+  header.style.font_color = { 1, 0.85, 0.6 }
+  place(header, MARGIN + last * COLUMN, MARGIN - 8, COLUMN, 24)
   for _, node in ipairs(list) do
     local name = canvas.add { type = "label", caption = U.name(node.key), ignored_by_interaction = true }
     name.style.font = "default-bold"

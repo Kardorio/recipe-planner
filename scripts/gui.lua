@@ -85,7 +85,7 @@ end
 
 -- Small builders ------------------------------------------------------------
 
-local function titlebar(frame, caption, close_action)
+local function titlebar(frame, caption, close_action, extra)
   local bar = frame.add { type = "flow", direction = "horizontal" }
   bar.drag_target = frame
   bar.style.horizontal_spacing = 8
@@ -93,6 +93,7 @@ local function titlebar(frame, caption, close_action)
   local filler = bar.add { type = "empty-widget", style = "draggable_space_header", ignored_by_interaction = true }
   filler.style.horizontally_stretchable = true
   filler.style.height = 24
+  if extra then extra(bar) end
   bar.add { type = "sprite-button", style = "frame_action_button", sprite = "utility/close",
     tooltip = { "gui.close" }, tags = { rp = close_action } }
   return bar
@@ -158,8 +159,9 @@ local function totals(parent, result, p)
     item_row(parent, key, inputs[key], { rp = "node", key = key }, k == "open" and "yellow_slot_button" or nil, k == "have",
       k ~= "raw" and { "recipe-planner.input-" .. k } or nil)
   end
+  heading(parent, { "recipe-planner.results" })
+  item_row(parent, p.target, result.nodes[p.target].amount, { rp = "node", key = p.target })
   if next(result.byproducts) then
-    heading(parent, { "recipe-planner.total-byproducts" })
     for _, key in ipairs(sorted_by_amount(result.byproducts)) do
       item_row(parent, key, result.byproducts[key], { rp = "focus", key = key })
     end
@@ -330,8 +332,20 @@ local function compare(parent, player, p, ps, current_plan, current)
       metric_row({ "", caption_prefix, U.rich(k), " ", U.name(k) }, values, lower_is_better)
     end
   end
+  local function section(caption)
+    local label = t.add { type = "label", caption = caption }
+    label.style.font = "default-bold"
+    label.style.font_color = { 1, 0.85, 0.6 }
+    for _ = 1, #columns do t.add { type = "empty-widget" } end
+  end
+  section({ "recipe-planner.total-inputs" })
   keyed("inputs", "", true)
-  keyed("byproducts", "+ ", false)
+  section({ "recipe-planner.results" })
+  local produced = {}
+  for i = 1, #columns do produced[i] = current_plan.amount end
+  metric_row({ "", U.rich(current_plan.target), " ", U.name(current_plan.target) }, produced, false)
+  keyed("byproducts", "", false)
+  section({ "recipe-planner.compare-costs" })
   local fuels = {}
   for _, c in ipairs(columns) do for k in pairs(c.metrics.fuel) do fuels[k] = true end end
   for _, k in ipairs(U.sorted_keys(fuels)) do
@@ -373,7 +387,10 @@ local function build_main(player)
   local width, height = window_size(player)
   local frame = player.gui.screen.add { type = "frame", name = MAIN, direction = "vertical" }
   frame.style.width, frame.style.height = width, height
-  titlebar(frame, { "recipe-planner.title" }, "close")
+  titlebar(frame, { "recipe-planner.title" }, "close", function(bar)
+    bar.add { type = "sprite-button", style = "frame_action_button", sprite = "utility/technology_white",
+      toggled = p.future, tooltip = { "recipe-planner.future-tip" }, tags = { rp = "future" } }
+  end)
 
   local projects = frame.add { type = "frame", style = "subheader_frame", direction = "horizontal" }
   projects.style.horizontally_stretchable = true
@@ -417,8 +434,6 @@ local function build_main(player)
     seconds.style.width = 60
     bar.add { type = "label", caption = { "recipe-planner.seconds" } }
   end
-  bar.add { type = "checkbox", caption = { "recipe-planner.future" }, state = p.future, tooltip = { "recipe-planner.future-tip" },
-    tags = { rp = "future" } }
   spacer(bar)
   bar.add { type = "button", caption = { "recipe-planner.save-variant" }, tooltip = { "recipe-planner.save-variant-tip" },
     tags = { rp = "save_variant" } }
@@ -681,6 +696,10 @@ function G.on_click(event)
     p.fuels[tags.machine] = tags.fuel
     G.refresh(player)
     G.open_picker(player, tags.key)
+  elseif action == "future" then
+    p.future = not p.future
+    G.open(player)
+    if player.gui.screen[PICKER] then G.open_picker(player, player.gui.screen[PICKER].tags.key) end
   elseif action == "view" then
     p.view = tags.view
     G.open(player)
@@ -775,11 +794,7 @@ function G.on_checked(event)
   if not (element and element.valid) then return end
   local player = game.get_player(event.player_index)
   local p, ps = G.project(player)
-  if element.tags.rp == "future" then
-    p.future = element.state
-    G.refresh(player)
-    if player.gui.screen[PICKER] then G.open_picker(player, player.gui.screen[PICKER].tags.key) end
-  elseif element.tags.rp == "have" then
+  if element.tags.rp == "have" then
     ps.have[element.tags.key] = element.state or nil
     G.refresh(player)
   end

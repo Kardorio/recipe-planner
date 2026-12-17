@@ -14,8 +14,8 @@ data:extend {
     action = "lua",
     associated_control_input = "recipe-planner-toggle",
     icon = "__recipe-planner__/graphics/shortcut.png",
-    icon_size = 32,
+    icon_size = 64,
     small_icon = "__recipe-planner__/graphics/shortcut-small.png",
-    small_icon_size = 24,
+    small_icon_size = 32,
   },
 }
