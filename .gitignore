@@ -1,0 +1,3 @@
+dist/
+tests/visual-output/
+__pycache__/
